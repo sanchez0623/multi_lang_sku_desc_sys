@@ -1,0 +1,78 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Multi-Language SKU Description System  —  Local Development Stack
+#
+#  Services:
+#   redis   – message broker + celery result backend
+#   api     – FastAPI REST service (port 8000)
+#   worker  – Celery worker (4 concurrent slots)
+#   flower  – Celery monitoring UI (port 5555)
+# ─────────────────────────────────────────────────────────────────────────────
+
+x-app-env: &app-env
+  DATABASE_URL: sqlite:////data/sku_descriptions.db
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/1
+  USE_CELERY: "true"
+  LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+  TARGET_LANGUAGES: ${TARGET_LANGUAGES:-en,ja,de,fr}
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 5
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - db_data:/data
+      - ./app:/app/app        # hot-reload in dev
+    environment:
+      <<: *app-env
+      DEBUG: "true"
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build: .
+    volumes:
+      - db_data:/data
+      - ./app:/app/app
+    environment:
+      <<: *app-env
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: >
+      celery -A app.workers.celery_app worker
+        --loglevel=info
+        --concurrency=4
+        --queues=translations
+
+  flower:
+    build: .
+    ports:
+      - "5555:5555"
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    depends_on:
+      - redis
+    command: >
+      celery -A app.workers.celery_app flower
+        --port=5555
+
+volumes:
+  db_data:
