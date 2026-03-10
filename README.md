@@ -1,0 +1,1 @@
+# multi_lang_sku_desc_sys
